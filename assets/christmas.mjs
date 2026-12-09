@@ -66,6 +66,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   let selectedId = null;
   let pending = null;
   let draftPosition = null;
+  let choosingPosition = false;
   let storageError = false;
   try {
     nameInput.value = normalizeNickname(localStorage.getItem(nicknameKey)) || '';
@@ -96,7 +97,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   }
   emojiInput.addEventListener('input', updateSelection);
   function canPlace() {
-    return !busy && !pending && !storageError && state?.seasonOpen && !state.mine;
+    return !pending && !state?.mine && (state?.seasonOpen ?? isChristmasSeason(today()));
   }
   function showPreview() {
     preview.hidden = !draftPosition || !!state?.mine;
@@ -111,8 +112,13 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   function pickPosition(x, y) {
     if (!canPlace()) return;
     const bound = value => Math.round(Math.min(97, Math.max(3, value)) * 100) / 100;
+    choosingPosition = true;
     draftPosition = { x: bound(x), y: bound(y) };
     showPreview();
+    if (!state) {
+      status.textContent = '仮置きできたよ。ツリーに接続すると決定できます。接続できないときは「みんなの飾りを更新」を押してね。';
+      return;
+    }
     status.textContent = '置く場所を選べたよ。「④ この場所に飾る」で決定してね。別の場所をタップすると動かせます。';
   }
   function goToTree() {
@@ -120,7 +126,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     cake.focus({ preventScroll: true });
   }
   cake.addEventListener('click', event => {
-    if (event.target.closest('button')) return;
+    if (event.target.closest('button') && (!event.detail || !choosingPosition || !canPlace())) return;
     const rect = cake.getBoundingClientRect();
     pickPosition((event.clientX - rect.left) / rect.width * 100, (event.clientY - rect.top) / rect.height * 100);
   });
@@ -140,6 +146,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   choosePlace.addEventListener('click', () => {
     if (!normalizeNickname(nameInput.value)) { status.textContent = '① 名前を1〜20文字で入れてね。'; nameInput.focus(); return; }
     if (!isEmoji(emojiInput.value.trim())) { status.textContent = '② 絵文字をひとつ選んでね。'; emojiInput.focus(); return; }
+    choosingPosition = true;
     goToTree();
     status.textContent = '③ ツリーの好きな場所をタップ。選んだあとは「④ この場所に飾る」で決定できます。';
   });
@@ -157,7 +164,10 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     button.setAttribute('aria-label', entryLabel(item));
     button.setAttribute('aria-pressed', String(item.id === selectedId));
     button.title = entryLabel(item);
-    button.addEventListener('click', () => selectEntry(item));
+    button.addEventListener('click', event => {
+      if (event.detail && cake.contains(button) && choosingPosition && canPlace()) return;
+      selectEntry(item);
+    });
     return button;
   }
   function render(message) {
@@ -166,7 +176,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     const focusInHistory = active?.closest('.christmas-history');
     host.hidden = !isChristmasSeason(today());
     if (host.hidden) return;
-    const locked = busy || !!pending || !!state?.mine;
+    const locked = !!pending || !!state?.mine;
     submit.disabled = busy || storageError || !state || !state.seasonOpen || !!state.mine;
     submit.textContent = busy ? '確認しています…' : state?.mine ? '今日は飾りつけ済み ✓' : pending ? '同じひと粒を再送する' : '④ この場所に飾る';
     nameInput.disabled = locked;
@@ -181,6 +191,9 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
       ? '飾れました！ 飾りを押すと名前が見られます。また明日も飾りにきてね。'
       : draftPosition ? '場所はここでOK？「④ この場所に飾る」で完成。タップして置き直すこともできます。'
         : 'ツリーの好きな場所をタップしてね。決定するまでは、タップして置き直せます。';
+    if (draftPosition && !state && !busy && !pending) {
+      find('#christmas-placement-help').textContent = '場所は仮置きできたよ。「みんなの飾りを更新」で接続すると決定できます。';
+    }
     if (message) status.textContent = message;
     if (!state) return;
     find('.christmas-count').textContent = `${state.year}年のみんなのツリー · ${state.total}個のひと粒`;
@@ -222,6 +235,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   }
   function clearPending() {
     pending = null;
+    choosingPosition = false;
     draftPosition = null;
     try { localStorage.removeItem(pendingKey); } catch { /* Server-confirmed state remains authoritative. */ }
   }
