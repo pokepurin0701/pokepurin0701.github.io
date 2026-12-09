@@ -61,7 +61,9 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   const nicknameKey = `${storageNamespace}-nickname`;
   let state = null;
   let entries = [];
-  let busy = false;
+  let loading = false;
+  let saving = false;
+  let loadVersion = 0;
   let historyExpanded = false;
   let selectedId = null;
   let pending = null;
@@ -99,10 +101,13 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
   function canPlace() {
     return !pending && !state?.mine && (state?.seasonOpen ?? isChristmasSeason(today()));
   }
+  function canConfirm() {
+    return !saving && !storageError && !state?.mine && (state?.seasonOpen ?? isChristmasSeason(today()));
+  }
   function showPreview() {
     preview.hidden = !draftPosition || !!state?.mine;
     confirm.hidden = !!state?.mine || (!draftPosition && !pending);
-    confirm.disabled = busy || storageError || !state || !state.seasonOpen || !!state.mine;
+    confirm.disabled = !canConfirm();
     if (draftPosition) {
       preview.style.left = `${draftPosition.x}%`;
       preview.style.top = `${draftPosition.y}%`;
@@ -115,10 +120,6 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     choosingPosition = true;
     draftPosition = { x: bound(x), y: bound(y) };
     showPreview();
-    if (!state) {
-      status.textContent = '仮置きできたよ。ツリーに接続すると決定できます。接続できないときは「みんなの飾りを更新」を押してね。';
-      return;
-    }
     status.textContent = '置く場所を選べたよ。「④ この場所に飾る」で決定してね。別の場所をタップすると動かせます。';
   }
   function goToTree() {
@@ -177,13 +178,12 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     host.hidden = !isChristmasSeason(today());
     if (host.hidden) return;
     const locked = !!pending || !!state?.mine;
-    submit.disabled = busy || storageError || !state || !state.seasonOpen || !!state.mine;
-    submit.textContent = busy ? '確認しています…' : state?.mine ? '今日は飾りつけ済み ✓' : pending ? '同じひと粒を再送する' : '④ この場所に飾る';
+    submit.textContent = saving ? '送信中…' : state?.mine ? '今日は飾りつけ済み ✓' : pending ? '同じひと粒を再送する' : '④ この場所に飾る';
     nameInput.disabled = locked;
     emojiInput.disabled = locked;
     paletteButtons.forEach(button => { button.disabled = locked; });
-    refresh.disabled = busy;
-    more.disabled = busy;
+    refresh.disabled = loading || saving;
+    more.disabled = loading || saving;
     choosePlace.disabled = !canPlace();
     showPreview();
     find('.christmas-tree-step').textContent = state?.mine ? '今日の飾りつけ、完了！' : '③ 置く場所をタップ';
@@ -191,9 +191,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
       ? '飾れました！ 飾りを押すと名前が見られます。また明日も飾りにきてね。'
       : draftPosition ? '場所はここでOK？「④ この場所に飾る」で完成。タップして置き直すこともできます。'
         : 'ツリーの好きな場所をタップしてね。決定するまでは、タップして置き直せます。';
-    if (draftPosition && !state && !busy && !pending) {
-      find('#christmas-placement-help').textContent = '場所は仮置きできたよ。「みんなの飾りを更新」で接続すると決定できます。';
-    }
+    if (saving) find('#christmas-placement-help').textContent = '選んだ場所に送信中です。';
     if (message) status.textContent = message;
     if (!state) return;
     find('.christmas-count').textContent = `${state.year}年のみんなのツリー · ${state.total}個のひと粒`;
@@ -255,20 +253,31 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
     return notice;
   }
   async function load(append = false) {
-    if (busy || host.hidden) return;
-    busy = true;
+    if (loading || saving || host.hidden) return;
+    const version = ++loadVersion;
+    loading = true;
     render('みんなの飾りを読み込んでいます…');
     let message;
     try {
-      const notice = accept(await client.request('status', append ? { before: state.nextCursor } : {}), append);
+      const response = await client.request('status', append ? { before: state.nextCursor } : {});
+      if (version !== loadVersion) return;
+      const notice = accept(response, append);
       message = notice || (state.mine ? '今日のひと粒は記録済み。また明日も飾りにきてね。' : pending ? '未確認の送信があります。「同じひと粒を再送する」で確認できます。' : 'みんなの飾りを読み込みました。今日のひと粒をどうぞ。');
     } catch (error) {
       message = error.message || 'みんなの飾りを読み込めませんでした。もう一度更新してね。';
-    } finally { busy = false; render(message); }
+    } finally {
+      if (version === loadVersion) { loading = false; render(message); }
+    }
   }
   find('form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (busy || !state || state.mine || !state.seasonOpen) return;
+    if (!canConfirm()) return;
+    if (pending && pending.day !== today()) {
+      clearPending();
+      render('日付が変わったので、今日の飾りを選び直してね。');
+      load();
+      return;
+    }
     if (!pending) {
       const nickname = normalizeNickname(nameInput.value);
       const emoji = emojiInput.value.trim();
@@ -279,14 +288,16 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
         goToTree();
         return;
       }
-      const draft = { day: state.day, nickname, emoji, position: { ...draftPosition } };
+      const draft = { day: today(), nickname, emoji, position: { ...draftPosition } };
       try {
         localStorage.setItem(pendingKey, JSON.stringify(draft));
         localStorage.setItem(nicknameKey, nickname);
         pending = draft;
       } catch { render('送信の記録を保存できませんでした。ブラウザの保存設定を確認してね。'); return; }
     }
-    busy = true;
+    ++loadVersion;
+    loading = false;
+    saving = true;
     render('みんなのツリーに飾っています…');
     let message;
     try {
@@ -296,7 +307,7 @@ export function mountChristmasTree(host, { client = createChristmasClient(), tod
       message = response.counted ? 'ひと粒、飾れたよ！名前と一緒にみんなのツリーへ届きました。' : '今日のひと粒はすでに記録済みです。また明日ね。';
     } catch (error) {
       message = `${error.message || '送信を確認できませんでした。'} 同じひと粒を再送しても、二重には飾りません。`;
-    } finally { busy = false; render(message); }
+    } finally { saving = false; render(message); }
   });
   refresh.addEventListener('click', () => load());
   more.addEventListener('click', () => { if (state?.nextCursor) load(true); });
